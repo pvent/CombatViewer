@@ -186,8 +186,6 @@ local function UpdateRowLayout()
 end
 
 local function UpdateDisplay()
-    UpdateRowLayout()
-
     if scrollOffset > 0 then
         hTitle:SetText("|cffffcc00[CombatViewer - History]|r")
     else
@@ -247,7 +245,7 @@ local function PushEvent(col, text)
 
     local maxRows = GetVisibleMaxRows()
     if scrollOffset > 0 then
-        scrollOffset = math.min(scrollOffset + 1, #history - maxRows)
+        scrollOffset = math.max(0, math.min(scrollOffset + 1, #history - maxRows))
     end
 
     UpdateDisplay()
@@ -365,6 +363,10 @@ local function CreateInputBox(parent, labelText, dbKey, yOffset, onUpdateCallbac
 
     local function ApplyValue(self)
         local val = tonumber(self:GetText()) or DEFAULT_SETTINGS[dbKey] or 0
+        if dbKey == "FONT_SIZE" or dbKey == "ROW_HEIGHT" or dbKey == "ICON_SIZE" then
+            val = math.max(6, math.min(64, val))
+            self:SetText(tostring(val))
+        end
         CombatViewerDB[dbKey] = val
         if onUpdateCallback then
             onUpdateCallback(val)
@@ -384,8 +386,8 @@ local function CreateInputBox(parent, labelText, dbKey, yOffset, onUpdateCallbac
 end
 
 -- Controls
-CreateInputBox(ConfigFrame, "Font Size:", "FONT_SIZE", -40, function() UpdateDisplay() end)
-CreateInputBox(ConfigFrame, "Row Height:", "ROW_HEIGHT", -65, function() UpdateDisplay() end)
+CreateInputBox(ConfigFrame, "Font Size:", "FONT_SIZE", -40, function() UpdateRowLayout(); UpdateDisplay() end)
+CreateInputBox(ConfigFrame, "Row Height:", "ROW_HEIGHT", -65, function() UpdateRowLayout(); UpdateDisplay() end)
 CreateInputBox(ConfigFrame, "Icon Size:", "ICON_SIZE", -90, function() UpdateDisplay() end)
 
 CreateInputBox(ConfigFrame, "Min Damage Threshold:", "MIN_DAMAGE_THRESHOLD", -120)
@@ -424,8 +426,12 @@ Frame:SetScript("OnEvent", function(self, event, ...)
                     CombatViewerDB[k] = v
                 end
             end
+            for _, k in ipairs({ "FONT_SIZE", "ROW_HEIGHT", "ICON_SIZE" }) do
+                CombatViewerDB[k] = math.max(6, math.min(64, CombatViewerDB[k]))
+            end
             Frame:SetSize(CombatViewerDB.FRAME_WIDTH or DEFAULT_SETTINGS.FRAME_WIDTH, CombatViewerDB.FRAME_HEIGHT or DEFAULT_SETTINGS.FRAME_HEIGHT)
             Frame:SetBackdropColor(0, 0, 0, CombatViewerDB.BG_ALPHA)
+            UpdateRowLayout()
             UpdateDisplay()
         end
 
@@ -470,7 +476,10 @@ Frame:SetScript("OnEvent", function(self, event, ...)
         end
 
         local iconStr = FormatIconString("Interface\\Icons\\INV_Scroll_06")
-        if faction and amount then
+        local lostFaction, lost = msg:match("Reputation with (.+) decreased by (%d+)")
+        if lostFaction then
+            PushEvent("MISC", iconStr .. "|cffff6666-" .. lost .. " Rep (" .. lostFaction .. ")|r")
+        elseif faction and amount then
             faction = faction:gsub("[{}%[%]]", "")
             PushEvent("MISC", iconStr .. "|cff66ccff+" .. amount .. " Rep (" .. faction .. ")|r")
         elseif amount then
@@ -478,7 +487,7 @@ Frame:SetScript("OnEvent", function(self, event, ...)
         end
 
     elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
-        local timestamp, subEvent, hideCaster, sourceGUID, sourceName, sourceFlags, sourceRaidFlags, destGUID, destName, destFlags, destRaidFlags, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20 = CombatLogGetCurrentEventInfo()
+        local timestamp, subEvent, hideCaster, sourceGUID, sourceName, sourceFlags, sourceRaidFlags, destGUID, destName, destFlags, destRaidFlags, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21 = CombatLogGetCurrentEventInfo()
 
         if not subEvent then return end
 
@@ -513,11 +522,12 @@ Frame:SetScript("OnEvent", function(self, event, ...)
 
             if amount >= (CombatViewerDB.MIN_DAMAGE_THRESHOLD or 0) then
                 local iconPath = "Interface\\Icons\\Spell_Magic_FeatherFall"
-                if envType == "LAVA" or envType == "FIRE" then
+                local envKey = (envType or ""):upper()
+                if envKey == "LAVA" or envKey == "FIRE" then
                     iconPath = "Interface\\Icons\\Spell_Fire_Fire"
-                elseif envType == "DROWNING" then
+                elseif envKey == "DROWNING" then
                     iconPath = "Interface\\Icons\\Spell_Shadow_DemonBreath"
-                elseif envType == "SLIME" then
+                elseif envKey == "SLIME" then
                     iconPath = "Interface\\Icons\\INV_Misc_Slime_01"
                 end
 
@@ -528,7 +538,7 @@ Frame:SetScript("OnEvent", function(self, event, ...)
 
         -- Resource Gains
         elseif (subEvent == "SPELL_ENERGIZE" or subEvent == "SPELL_PERIODIC_ENERGIZE") and isDestPlayer and CombatViewerDB.SHOW_RESOURCE_GAINS then
-            local spellId, spellName, spellSchool, amount, powerType = arg12, arg13, arg14, arg15, arg16
+            local spellId, spellName, spellSchool, amount, overEnergize, powerType = arg12, arg13, arg14, arg15, arg16, arg17
             amount = amount or 0
 
             if amount >= (CombatViewerDB.MIN_RESOURCE_THRESHOLD or 0) then
@@ -584,7 +594,7 @@ Frame:SetScript("OnEvent", function(self, event, ...)
 
         -- DoT Damage
         elseif subEvent == "SPELL_PERIODIC_DAMAGE" then
-            local spellId, spellName, spellSchool, amount, overload, school, resisted, blocked, absorbed, critical = arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20
+            local spellId, spellName, spellSchool, amount, overload, school, resisted, blocked, absorbed, critical = arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21
             amount = amount or 0
 
             if amount >= (CombatViewerDB.MIN_DAMAGE_THRESHOLD or 0) then
@@ -656,9 +666,10 @@ Frame:SetScript("OnEvent", function(self, event, ...)
             end
 
         -- Misses / Resists
-        elseif (subEvent == "SPELL_MISSED" or subEvent == "RANGE_MISSED" or subEvent == "SPELL_PERIODIC_MISSED") and CombatViewerDB.SHOW_MISSES then
-            local spellId, spellName, spellSchool, missType = arg12, arg13, arg14, arg15
-            local iconStr = FormatIconString(GetIcon(spellId))
+        elseif (subEvent == "SWING_MISSED" or subEvent == "SPELL_MISSED" or subEvent == "RANGE_MISSED" or subEvent == "SPELL_PERIODIC_MISSED") and CombatViewerDB.SHOW_MISSES then
+            local isSwing = subEvent == "SWING_MISSED"
+            local missType = isSwing and arg12 or arg15
+            local iconStr = FormatIconString(isSwing and "Interface\\Icons\\INV_Sword_04" or GetIcon(arg12))
             local label = missType and (missType:sub(1,1):upper() .. missType:sub(2):lower()) or "Resist"
 
             if isDestPlayer and not isSourcePlayer then
